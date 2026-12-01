@@ -31,6 +31,34 @@ are stripped first, matching Claude Code >= 2.1.211). It also lists `feedback` e
 index lines whose file is gone, files nothing in the directory can reach, shadow copies
 (a body that lives in two files, one of them un-indexed), and pointers that land on nothing.
 
+## History: commit before, check after
+
+Every memory dir is versioned in a local git history (`~/.claude/memory-history.git`, work
+tree `~/.claude/projects`, only `*/memory/**`), committed by the `memory-autocommit.py` hook
+on each Write/Edit and at every Stop. Before the first change of a compaction, commit
+whatever is pending; it prints the HEAD sha — write that sha down as `<rev>` (a shell variable
+does not survive to the next Bash call). If the command fails, stop: without a baseline
+nothing below can be checked or reverted.
+
+```bash
+python3 ~/.claude/hooks/memory-autocommit.py --commit-pending --message "memory: before compaction"
+```
+
+After the last change, both checks go into the report, output included:
+
+```bash
+python3 ~/.claude/hooks/memory-autocommit.py --commit-pending --message "memory: compaction"
+python3 "${CLAUDE_SKILL_DIR}/memory-losscheck.py" --since <rev> --dir <memory dir> --extra ~/.claude/rules
+python3 "${CLAUDE_SKILL_DIR}/memory-lint.py" --dir <memory dir>
+```
+
+`memory-losscheck.py` must report 0 lost, or the report names each LOST line and why
+dropping it is right (wrong, obsolete, already true of the code). A compaction is not done
+until both outputs are in the report. To put one file back:
+`git --git-dir=$HOME/.claude/memory-history.git restore --source=<rev> -- <slug>/memory/<file>`.
+Never `git clean`, `reset --hard`, `stash` or `checkout .` there — the work tree also holds
+every session transcript.
+
 ## Decide, per entry
 
 Read the entry before choosing. Most entries are not promotions. Every outcome that copies a
@@ -148,7 +176,8 @@ python3 "${CLAUDE_SKILL_DIR}/memory_index.py" verify   # exit 1 while a shadow c
 
 Re-measures the index, names any shadow copy and any dangling pointer, and lists
 `~/.claude/rules/` recursively, marking each rule always-loaded or paths-scoped. A compaction run is
-finished when this exits 0 — not when the reachability line reads "all reachable", which is
+finished when this exits 0 and the losscheck and lint outputs from "History" above are in the
+report — not when the reachability line reads "all reachable", which is
 what was on screen for all 53 shadows. Confirm the index is under both limits and that no
 rule is unscoped by accident. In the next session, `/context` shows the rules that loaded.
 
