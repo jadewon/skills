@@ -1,6 +1,6 @@
 ---
 name: claude-code-memory-compaction
-description: Compact a Claude Code auto-memory index that is at or near its startup limit (200 lines / 25KB), promoting project-independent guidance into ~/.claude/rules/ so it stops being trapped in one project, and merging several entries into one group file without leaving the sources behind. Use when the memory index is over its read limit, when Claude Code warns the index is near a limit, when auditing a memory store for duplicate bodies or broken pointers, or on "메모리 상한", "메모리 정리", "memory index too big".
+description: Compact a Claude Code auto-memory index that is at or near its startup limit (200 lines / 25KB), promoting project-independent guidance into ~/.claude/rules/ so it stops being trapped in one project, and merging several entries into one group file without leaving the sources behind; every run is checked against the local memory history for lost sentences. Use when the memory index is over its read limit, when Claude Code warns the index is near a limit, when auditing a memory store for duplicate bodies or broken pointers, or on "메모리 상한", "메모리 정리", "memory index too big".
 disable-model-invocation: false
 argument-hint: "[--dir <memory dir>] — runs against the current project's auto memory by default"
 allowed-tools: Bash, Read, Write, Edit
@@ -19,6 +19,8 @@ everywhere else. Promoting those entries to `~/.claude/rules/` is what actually 
 pressure from the index, because it moves them out of the counted file entirely.
 
 ## Run
+
+Measuring changes nothing; before the first change, take the history baseline (next section).
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/memory_index.py" measure
@@ -53,11 +55,14 @@ python3 "${CLAUDE_SKILL_DIR}/memory-lint.py" --dir <memory dir>
 ```
 
 `memory-losscheck.py` must report 0 lost, or the report names each LOST line and why
-dropping it is right (wrong, obsolete, already true of the code). A compaction is not done
+dropping it is right (wrong, obsolete, already true of the code). Exit 1 = text lost, exit 2 =
+it could not check (bad rev or dir) — a 2 is not a pass. Removed lines under 12 characters and
+heading lines are only counted, not checked. A compaction is not done
 until both outputs are in the report. To put one file back:
 `git --git-dir=$HOME/.claude/memory-history.git restore --source=<rev> -- <slug>/memory/<file>`.
 Never `git clean`, `reset --hard`, `stash` or `checkout .` there — the work tree also holds
-every session transcript.
+every session transcript. The hook, the loss check and the lint are tested by
+`python3 ~/.claude/hooks/tests/memory-history-cases.py` (temp copies only).
 
 ## Decide, per entry
 

@@ -6,7 +6,8 @@ usage: memory-losscheck.py --since <rev> [--dir <memory dir>] [--extra <file|dir
 For every line removed between <rev> (a commit of ~/.claude/memory-history.git, written by
 ~/.claude/hooks/memory-autocommit.py) and the current files on disk, the normalised text of
 that line must still appear somewhere in the same memory dir. A line that does not is LOST,
-printed as `<path>@<rev>:<old line no>: <text>`, and the exit code is 1.
+printed as `<path>@<rev>:<old line no>: <text>`, and the exit code is 1. A usage or git
+error exits 2, so a caller can tell "text lost" (1) from "could not check" (2).
 
 Without --dir, every memory dir that changed since <rev> is checked against its own files.
 --extra adds files or dirs (*.md, recursive) to every haystack; the compaction skill passes
@@ -36,7 +37,15 @@ import sys
 HOME = os.path.expanduser("~")
 DEFAULT_ROOT = os.path.join(HOME, ".claude", "projects")
 DEFAULT_GIT_DIR = os.path.join(HOME, ".claude", "memory-history.git")
-MIN_LEN = 25
+# Shorter removed lines are skipped and only counted: a 12-char fragment ("type: project")
+# matches too much of a directory-wide haystack to prove anything. "Never delete HUB images"
+# (23 chars) is checked.
+MIN_LEN = 12
+
+
+def die(msg: str) -> None:
+    print(msg, file=sys.stderr)
+    sys.exit(2)
 
 LINK_RE = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")
 MARK_RE = re.compile(r"[*_`]+")
@@ -81,7 +90,7 @@ def git(args: list[str], git_dir: str, root: str) -> str:
         ["git", f"--git-dir={git_dir}", f"--work-tree={root}", "-c", "core.quotePath=false"] + args,
         cwd=root, env=env, capture_output=True, text=True)
     if proc.returncode != 0:
-        sys.exit(f"memory-losscheck: git {' '.join(args[:2])} failed: {proc.stderr.strip()}")
+        die(f"memory-losscheck: git {' '.join(args[:2])} failed: {proc.stderr.strip()}")
     return proc.stdout
 
 
@@ -147,14 +156,14 @@ def main() -> int:
     if args.dir:
         rel = os.path.relpath(os.path.realpath(args.dir), root)
         if rel.startswith("..") or rel.split(os.sep)[-1] != "memory":
-            sys.exit(f"memory-losscheck: --dir must be <root>/<slug>/memory, got {args.dir}")
+            die(f"memory-losscheck: --dir must be <root>/<slug>/memory, got {args.dir}")
         pathspec = [rel]
     else:
         pathspec = [":(glob)*/memory/**"]
 
     rev = git(["rev-parse", "--verify", args.since + "^{commit}"], args.git_dir, root).strip()
     if args.dir and not git(["ls-tree", "-r", "--name-only", rev, "--", pathspec[0]], args.git_dir, root).strip():
-        sys.exit(f"memory-losscheck: {pathspec[0]} has no file in {rev[:12]}; nothing to compare")
+        die(f"memory-losscheck: {pathspec[0]} has no file in {rev[:12]}; nothing to compare")
     # Explicit prefixes: a user diff.noprefix / diff.mnemonicPrefix would otherwise make the
     # "--- a/" parser drop every path and report 0 lost.
     diff = git(["diff", "--no-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
