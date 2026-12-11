@@ -3,6 +3,7 @@
 #
 # 스킬은 매일 새로 실행되어 어제 무슨 말을 썼는지 모른다. 그대로 두면 같은 표현이 반복된다.
 # SKILL.md 가 코멘트를 쓰기 전에 호출해서 최근에 쓴 표현을 피하는 데 쓴다.
+# SKILL.md step 5 also uses it to reject a photo whose setting/pose/breed repeats the recent comments.
 # .env 는 dog-post.sh 와 같다 (~/.config/dog-daily/.env).
 #
 # usage: dog-recent.sh [개수]   (기본 7)

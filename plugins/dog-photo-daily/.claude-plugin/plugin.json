@@ -1,5 +1,5 @@
 {
   "name": "dog-photo-daily",
-  "description": "Daily random dog photo with a 'Bori' dog-persona one-liner, posted to Slack",
-  "version": "1.0.0"
+  "description": "Daily everyday dog photo from Mastodon #dogsofmastodon with a 'Bori' dog-persona one-liner, posted to Slack",
+  "version": "1.1.0"
 }

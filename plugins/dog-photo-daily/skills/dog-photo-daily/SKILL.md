@@ -1,12 +1,12 @@
 ---
 name: dog-photo-daily
-description: 매일 오후 랜덤 강아지 사진과 보리의 평가 한마디를 Slack 채널에 포스팅한다.
+description: 매일 오후 Mastodon #dogsofmastodon 에서 고른 일상 강아지 사진과 보리의 평가 한마디를 Slack 채널에 포스팅한다.
 allowed-tools: Bash, Read
 ---
 
 # Dog Photo Daily
 
-매일 오후 랜덤 강아지 사진을 가져와 보리(강아지) 페르소나의 평가 한마디와 함께 Slack 에 포스팅한다.
+매일 오후 사람들이 올린 일상 강아지 사진(Mastodon #dogsofmastodon)을 하나 골라 보리(강아지) 페르소나의 평가 한마디와 함께 Slack 에 포스팅한다.
 
 ## 절대 규칙
 
@@ -28,9 +28,32 @@ curl -s "https://hiworks-production.up.railway.app/hiworks/holiday?startDate=$(d
 ```bash
 "${CLAUDE_SKILL_DIR}/dog-recent.sh" 7
 ```
-   출력한 7줄을 **회피 목록**으로 삼는다. 6번에서 쓴다. 명령이 실패하면 회피 목록 없이 진행한다. 실패를 이유로 중단하지 마라.
+   출력한 7줄을 **회피 목록**으로 삼는다. 5번(반복 장면 거르기)과 6번(표현)에서 쓴다. 명령이 실패하면 회피 목록 없이 진행한다. 실패를 이유로 중단하지 마라.
 
-4. 랜덤 강아지 사진을 가져와 `/tmp` 에 내려받는다. `mime_types=jpg,png` 로 제한한다 — gif 는 Read 로 볼 수 없다:
+4. 강아지 사진 한 장을 `/tmp` 에 내려받는다. 주 출처는 Mastodon 해시태그 `#dogsofmastodon` 이다. 사람들이 직접 찍은 일상 강아지 사진이 매일 새로 올라온다. The Dog API 는 대체 경로다. 그 사진은 대부분 견종 소개용 스튜디오 사진이라 Mastodon 에서 쓸 만한 사진을 못 얻었을 때만 쓴다.
+
+   **4a. Mastodon 후보 목록을 만든다 (실행마다 한 번).** 글 하나에서 사진 하나만 고른다. 민감 표시 글과 봇 계정 글은 뺀다. jpg/png 만 남긴다(Read 는 gif/영상을 못 본다). 짧은 변이 500px 이상인 사진만 남긴다. 목록을 섞는다:
+```bash
+curl -sf --max-time 15 "https://mastodon.social/api/v1/timelines/tag/dogsofmastodon?only_media=true&limit=40" > /tmp/dog-photo-daily.json
+jq -r '.[] | select(.sensitive == false and .account.bot != true)
+  | [.media_attachments[] | select(.type == "image" and (.url | test("\\.(jpe?g|png)$"; "i"))
+      and ([.meta.original.width, .meta.original.height] | min) >= 500)][0].url // empty' /tmp/dog-photo-daily.json \
+  | awk 'BEGIN{srand()} {print rand() "\t" $0}' | sort -g | cut -f2- > /tmp/dog-photo-daily.candidates
+wc -l < /tmp/dog-photo-daily.candidates
+```
+   개수가 0 이면(요청 실패 또는 쓸 만한 글 없음) 4b 를 건너뛰고 4c 로 간다.
+
+   **4b. Mastodon N번째 뽑기** (첫 뽑기는 N = 1, 다시 뽑을 때마다 2, 3, ...; 최대 5번). N 마다 같은 목록의 다른 글을 고른다:
+```bash
+N=1
+URL=$(awk -v n="$N" 'NR == n' /tmp/dog-photo-daily.candidates)
+EXT="${URL##*.}"
+IMG="/tmp/dog-photo-daily.${EXT}"
+curl -sfL --max-time 20 -o "$IMG" "$URL" && file "$IMG" && echo "IMG=$IMG URL=$URL"
+```
+   `URL` 이 비어 있으면(목록이 N 개보다 적음) Mastodon 후보를 다 쓴 것이다. 4c 로 간다. 5번째 뽑기까지 모두 5번에서 탈락해도 4c 로 간다.
+
+   **4c. 대체 경로: The Dog API 뽑기** (최대 3번; 다시 뽑을 때마다 같은 블록을 다시 실행). `mime_types=jpg,png` 로 제한한다 — gif 는 Read 로 볼 수 없다:
 ```bash
 curl -sf --max-time 15 "https://api.thedogapi.com/v1/images/search?mime_types=jpg,png" > /tmp/dog-photo-daily.json
 jq . /tmp/dog-photo-daily.json
@@ -47,7 +70,22 @@ curl -sfL --max-time 20 -o "$IMG" "$URL" && file "$IMG" && echo "IMG=$IMG URL=$U
    - 눈에 띄는 사물(공, 목줄, 담요, 장난감, 간식 그릇, 옷 등)
    - 조명, 색감, 프레이밍(클로즈업/전신)
 
-   다운로드가 실패했거나, 사진이 깨져 보이거나, 강아지가 보이지 않으면 4번으로 돌아가 다른 사진을 뽑는다. 최대 3회까지 시도하고, 3회 모두 실패하면 실패 사유를 출력하고 종료한다. **사진을 못 본 상태로 포스팅하지 마라.**
+   **목표:** #댕댕이를 보는 사람은 하루 한 장, 보기 즐거운 사진을 원한다. 실제 생활 속 강아지이고, 최근 며칠과 다른 장면이어야 한다. 사진 자체를 아래 목록으로 판단한다. URL 이나 출처 이름으로 판단하지 않는다.
+
+   **아래 중 하나라도 해당하면 사진을 버리고 다시 뽑는다:**
+   - 내려받기 실패, 깨진 파일, 또는 강아지가 안 보인다.
+   - 단색 스튜디오 배경(회색, 흰색, 베이지, 검정, 단색) 앞에서 포즈를 잡은 강아지 한 마리. 견종 소개용 사진이다.
+   - 아무 일도 없는 연출 촬영. 분양·판매용 사진, 민무늬 벽 앞 소품(담요, 마대, 상자) 위에 앉힌 사진.
+   - 강아지가 아주 작거나 주인공이 아니다(멀리 강아지가 있는 풍경, 인파, 거리 장면).
+   - 짧은 변이 500px 미만이다. 크기는 4번 `file` 출력으로 본다. Read 화면은 크기를 바꿔 보여 주므로 쓰지 않는다.
+   - 흐리거나, 너무 어두워서 강아지를 알아보기 어렵다.
+   - 콜라주, 짤, 화면 캡처, 또는 글자·링크·로고·워터마크를 얹은 사진(광고·홍보 글, 스톡 사이트 워터마크).
+   - 다치거나 아프거나 죽은 동물, 또는 회사에서 동료가 보고 싶지 않을 내용.
+   - 최근 게시물과 겹친다. 3번 회피 목록이 같은 장소(해변, 눈, 소파, 숲길 ...), 같은 자세, 같은 견종을 말하고 있다. 회피 목록에는 코멘트만 있으므로 코멘트에 적힌 것만 거를 수 있다.
+
+   **우선하는 사진:** 일상의 순간이다. 노는 모습, 엉뚱한 곳에서 자는 모습, 사람과 함께 있는 모습, 야외, 웃긴 표정, 새끼 강아지, 최근 며칠과 다른 장소. Mastodon 1~3번째 뽑기에서는 거르기 목록을 통과해도 이 중 하나도 없으면 다시 뽑는다. Mastodon 4번째 뽑기부터, 그리고 The Dog API 뽑기에서는 거르기 목록만 통과하면 쓴다.
+
+   **뽑기 한도:** Mastodon 1~5번(4b), 그다음 The Dog API 1~3번(4c) — 최대 8번. **한도에 닿으면(When it fires):** 모든 뽑기가 탈락하거나 실패한 것이다. 뽑기마다 URL 과 탈락 이유를 출력하고, 마지막 줄에 `DOG-PHOTO-SKIP: 모든 뽑기 탈락` 을 출력한 뒤 포스팅하지 않고 종료한다(cron 로그에서 이 줄로 찾는다). 그날 #댕댕이에는 사진이 올라가지 않는다. 탈락한 사진은 절대 올리지 마라. **사진을 못 본 상태로 포스팅하지 마라.**
 
 6. 5번 관찰을 근거로 평가 한마디를 작성한다.
 
