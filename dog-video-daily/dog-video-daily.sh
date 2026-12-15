@@ -196,10 +196,13 @@ while read -r c; do
   fi
   caption=""
   # 글·대체텍스트가 둘 다 비어 있으면 Haiku 가 지어낼 것밖에 없으니 제목 없이 올린다.
+  # 제목은 JSON 결과의 성공(result/success, is_error=false) 응답에서만 꺼낸다. 평문 출력을 그대로 쓰던 때는
+  # 사용량 한도 같은 CLI 오류 문장("You've hit your 5-hour limit …")이 제목으로 올라갔다(2026-12-03·04).
   if echo "$c" | jq -e '(.text + .alt) | test("\\S")' > /dev/null; then
     caption=$(echo "$c" | jq -r '"본문: \(.text | gsub("&#39;"; "'"'"'") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"))\nalt: \(.alt)"' \
       | timeout 90 "$CLAUDE_BIN" -p --model haiku --tools "" --no-session-persistence --strict-mcp-config \
-          --system-prompt "$TITLE_PROMPT" "이 채널은 ${ANIMAL} 채널이다. 제목:" 2>/dev/null \
+          --output-format json --system-prompt "$TITLE_PROMPT" "이 채널은 ${ANIMAL} 채널이다. 제목:" 2>/dev/null \
+      | jq -r 'select(.type == "result" and .subtype == "success" and .is_error == false) | .result // empty' 2>/dev/null \
       | tr '\n*' '  ' | sed 's/^ *//; s/ *$//' || true)
   fi
   msg="오늘의 $LABEL · 좋아요 ${fav}개"

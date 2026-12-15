@@ -6,7 +6,7 @@ allowed-tools: Bash
 
 # Dog Video Daily
 
-선택·다운로드·업로드는 결정론 스크립트가 하고, 글 내용을 한국어 한 줄 제목으로 바꾸는 것만 스크립트 안에서 `claude -p --model haiku` 로 한다(실패 시 제목 없이 게시). 보통은 cron 에서 `dog-video-daily.sh` 를 직접 실행한다. 이 스킬은 수동 실행용이다.
+선택·다운로드·업로드는 결정론 스크립트가 하고, 글 내용을 한국어 한 줄 제목으로 바꾸는 것만 스크립트 안에서 `claude -p --model haiku` 로 한다(실패하거나 CLI 가 오류·사용량 한도 응답을 내면 제목 없이 게시). 보통은 cron 에서 `dog-video-daily.sh` 를 직접 실행한다. 이 스킬은 수동 실행용이다.
 
 ## 절대 규칙
 
