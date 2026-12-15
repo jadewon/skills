@@ -7,7 +7,17 @@
 # 2026-11-19 조사 시 Reddit·Bluesky 는 403, Giphy 공개키는 BANNED, Pexels 는 신규 키 발급 중단이었다.
 # 같은 영상을 다시 올리지 않도록 게시한 글 URI 를 상태 파일에 쌓는다.
 #
-# usage: dog-video-daily.sh [--dry-run]   (--dry-run: 고르고 내려받기까지만, Slack 전송 안 함)
+# 길이 기준: 좋아요 순으로만 고르면 1~3초짜리 짧은 클립(2026-12-14 3.2초, 12-15 0.9초 — 원본 자체가 그 길이였다)이
+# 1등이 되어 "중간에 끊긴" 영상처럼 올라간다. 그래서 두 번 거른다.
+#  1) 후보 단계: API 의 meta.original.duration 이 MIN_SECONDS 미만인 글은 좋아요 순위에 넣지 않는다
+#     (길이 정보가 없는 글은 넣고 2 에서 잰다).
+#  2) 내려받은 뒤: 파일의 MP4 헤더(moov/mvhd)에서 실제 길이를 재서 MIN_SECONDS 미만이거나, API 길이의 90% 미만이거나,
+#     파일이 박스 중간에서 끊겼거나, 길이를 읽을 수 없으면 올리지 않는다.
+#     When it fires: 그 후보를 건너뛰고(stderr 에 "skip:" 와 이유) 다음으로 좋아요가 많은 후보를 시도한다.
+#     상위 10개가 모두 걸리면 아무것도 올리지 않고 exit 3 으로 끝난다(cron 로그에 후보별 이유가 남는다).
+#  buddies 에는 ffprobe 가 없어서 길이는 python3 표준 라이브러리로 MP4 헤더를 읽어 잰다(clip_check).
+#
+# usage: dog-video-daily.sh [--dry-run]   (--dry-run: 고르고 내려받고 길이 확인까지만, Slack 전송 안 함)
 set -euo pipefail
 
 TAGS=(dogsofmastodon dogs puppy)
@@ -21,6 +31,7 @@ INSTANCE="${MASTODON_INSTANCE:-https://mastodon.social}"
 PAGES=5
 MAX_AGE_DAYS=7
 MAX_BYTES=$((100 * 1024 * 1024))
+MIN_SECONDS=10
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
 # 한국 쇼츠 제목 스타일(2026-11-23 조사): "~하는 댕댕이/고양이", 결말·반응 강조, 입말·ㅋㅋ.
 TITLE_PROMPT='너는 고양이·강아지 영상을 Slack 에 올리는 한국인이다. Mastodon 글 본문과 영상 대체텍스트(alt)를 읽고, 한국 유튜브 쇼츠처럼 자연스러운 한국어 제목 한 줄을 쓴다.
@@ -48,6 +59,78 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/$NAME"
 DRY_RUN=0; [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 
 fail() { echo "ERROR: $1" >&2; exit 3; }
+
+# clip_check <file> <min_seconds> [api_seconds] — 내려받은 MP4/MOV 의 길이를 moov/mvhd 에서 읽어 기준을 본다.
+# 통과하면 잰 길이(초)를 출력하고 exit 0, 아니면 이유를 출력하고 exit 1.
+# 최상위 박스가 파일 끝을 넘으면(다운로드가 박스 중간에서 끊김) 길이와 무관하게 실패다 —
+# moov 가 앞에 있는 파일은 끊겨도 mvhd 길이는 온전하게 나오기 때문이다.
+clip_check() {
+  python3 -I - "$@" <<'PY'
+import struct, sys
+
+path, min_s = sys.argv[1], float(sys.argv[2])
+api_s = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
+
+def boxes(f, start, end):
+    pos = start
+    while pos + 8 <= end:
+        f.seek(pos)
+        size, kind = struct.unpack(">I4s", f.read(8))
+        head = 8
+        if size == 1:
+            size = struct.unpack(">Q", f.read(8))[0]
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head:
+            raise ValueError(f"bad box size at {pos}")
+        if pos + size > end:
+            raise ValueError(f"box {kind!r} runs past end of file ({pos + size} > {end}) — truncated download or not an MP4")
+        yield kind, pos + head, pos + size
+        pos += size
+
+def mvhd_seconds(f, end):
+    # 최상위 박스를 끝까지 먼저 다 걷는다 — moov 를 찾자마자 멈추면 뒤의 mdat 가 끊긴 것을 못 본다.
+    for kind, s, e in list(boxes(f, 0, end)):
+        if kind != b"moov":
+            continue
+        for k, cs, _ in boxes(f, s, e):
+            if k != b"mvhd":
+                continue
+            f.seek(cs)
+            version = f.read(4)[0]
+            if version == 1:
+                f.seek(cs + 4 + 16)
+                scale, dur = struct.unpack(">IQ", f.read(12))
+                unknown = 0xFFFFFFFFFFFFFFFF
+            else:
+                f.seek(cs + 4 + 8)
+                scale, dur = struct.unpack(">II", f.read(8))
+                unknown = 0xFFFFFFFF
+            if scale == 0 or dur == 0 or dur == unknown:
+                return None
+            return dur / scale
+    return None
+
+try:
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        secs = mvhd_seconds(f, f.tell())
+except (OSError, ValueError, struct.error, IndexError) as e:
+    print(f"unreadable: {e}")
+    sys.exit(1)
+if secs is None:
+    print("unreadable: no moov/mvhd duration")
+    sys.exit(1)
+if secs < min_s:
+    print(f"too short: {secs:.2f}s < {min_s:g}s")
+    sys.exit(1)
+if api_s is not None and secs < api_s * 0.9:
+    print(f"shorter than source: {secs:.2f}s < 90% of {api_s:.2f}s")
+    sys.exit(1)
+print(f"{secs:.2f}")
+PY
+}
 
 [[ -f "$ENV_FILE" ]] || fail ".env not found: $ENV_FILE"
 set -a
@@ -80,9 +163,10 @@ for tag in "${TAGS[@]}"; do
 done
 [[ -s "$TMP/posts.jsonl" ]] || fail "Mastodon 에서 글을 하나도 못 가져왔다 ($INSTANCE)"
 
-# 최근 MAX_AGE_DAYS 일 글 중 민감(CW) 표시된 글, 이미 올린 글은 제외하고 좋아요 순으로 정렬한다.
+# 최근 MAX_AGE_DAYS 일 글 중 민감(CW) 표시된 글, 이미 올린 글, API 길이가 MIN_SECONDS 미만인 영상은 제외하고
+# 좋아요 순으로 정렬한다. 길이 필터는 .[:10] 앞에 있어야 짧은 클립이 상위 10자리를 차지하지 않는다.
 SINCE=$(date -u -d "$MAX_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%S)
-jq -cs --rawfile posted "$POSTED" --arg since "$SINCE" '
+jq -cs --rawfile posted "$POSTED" --arg since "$SINCE" --argjson min "$MIN_SECONDS" '
   ($posted | split("\n")) as $seen
   | [ .[]
       | select(.created_at >= $since)
@@ -91,7 +175,9 @@ jq -cs --rawfile posted "$POSTED" --arg since "$SINCE" '
       | . as $p
       | (.media_attachments | map(select(.type == "video")) | first) as $m
       | select($m != null)
-      | {uri: $p.uri, link: ($p.url // $p.uri), fav: $p.favourites_count, video: $m.url,
+      | ($m.meta.original.duration // null) as $d
+      | select($d == null or $d >= $min)
+      | {uri: $p.uri, link: ($p.url // $p.uri), fav: $p.favourites_count, video: $m.url, dur: $d,
          text: ($p.content | gsub("<[^>]*>"; " ") | gsub("\\s+"; " ")), alt: ($m.description // "")} ]
   | unique_by(.uri) | sort_by(-.fav) | .[:10][]' "$TMP/posts.jsonl" > "$TMP/candidates.jsonl"
 [[ -s "$TMP/candidates.jsonl" ]] || fail "올릴 만한 새 영상이 없다"
@@ -104,6 +190,10 @@ while read -r c; do
   file -b --mime-type "$file" | grep -q '^video/' || continue
 
   fav=$(echo "$c" | jq -r '.fav'); link=$(echo "$c" | jq -r '.link')
+  if ! secs=$(clip_check "$file" "$MIN_SECONDS" "$(echo "$c" | jq -r '.dur // empty')"); then
+    echo "skip: $link | $secs" >&2
+    continue
+  fi
   caption=""
   # 글·대체텍스트가 둘 다 비어 있으면 Haiku 가 지어낼 것밖에 없으니 제목 없이 올린다.
   if echo "$c" | jq -e '(.text + .alt) | test("\\S")' > /dev/null; then
@@ -114,7 +204,7 @@ while read -r c; do
   fi
   msg="오늘의 $LABEL · 좋아요 ${fav}개"
   [[ -n "$caption" ]] && msg="*${caption}*"$'\n'"$msg"
-  echo "picked: $fav fav | $link | $(wc -c < "$file") bytes"
+  echo "picked: $fav fav | $link | $(wc -c < "$file") bytes | ${secs}s"
   echo "$msg"
   if (( DRY_RUN )); then cp "$file" "/tmp/$NAME.$ext"; echo "dry-run: /tmp/$NAME.$ext"; exit 0; fi
 
@@ -138,4 +228,4 @@ while read -r c; do
   exit 0
 done < "$TMP/candidates.jsonl"
 
-fail "후보 영상을 하나도 내려받지 못했다"
+fail "올릴 수 있는 후보 영상이 없다 (내려받기 실패 또는 길이 기준 미달 — 위 skip: 줄 참고)"
