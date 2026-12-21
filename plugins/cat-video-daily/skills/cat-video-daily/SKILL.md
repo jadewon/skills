@@ -1,6 +1,6 @@
 ---
 name: cat-video-daily
-description: 매일 오후 Mastodon 고양이 해시태그에서 좋아요가 가장 많은 영상을 골라 Slack 채널에 업로드한다. 결정론 스크립트라 그대로 실행만 한다.
+description: 매일 오후 Mastodon 고양이 해시태그에서 좋아요가 가장 많은 영상(10초 이상, 고양이가 주인공인지 Haiku 가 판정)을 골라 Slack 채널에 업로드한다. 결정론 스크립트라 그대로 실행만 한다.
 allowed-tools: Bash
 ---
 
