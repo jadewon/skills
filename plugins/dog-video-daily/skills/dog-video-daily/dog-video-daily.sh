@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dog-video-daily.sh — Mastodon 강아지 해시태그에서 좋아요가 가장 많은 영상을 골라 Slack 에 업로드한다.
-# 선택·다운로드·업로드는 결정론 스크립트가 하고, Haiku 는 두 가지만 한다: 후보 영상의 주인공이 강아지인지 판정(아래 "주인공 판정"),
+# 선택·다운로드·업로드는 결정론 스크립트가 하고, 모델(기본 Haiku, --model 로 바꿈)은 두 가지만 한다: 후보 영상의 주인공이 강아지인지 판정(아래 "주인공 판정"),
 # 글 내용 → 한국어 한 줄 제목. 그래서 스킬(claude -p /...)이 아니라 cron 에서 이 스크립트를 직접 실행한다.
 # 제목용 Haiku 가 실패하거나 답이 한 줄 "TITLE: <제목>" 이 아니면 제목 없이 올린다. 주인공 판정용 Haiku 가 실패하면 그 후보는 올리지 않는다.
 #
@@ -29,6 +29,14 @@
 #     그날은 영상이 올라가지 않는다.
 #
 # usage: dog-video-daily.sh [--dry-run]   (--dry-run: 고르고 주인공 판정·내려받기·길이 확인까지만, Slack 전송 안 함)
+#        dog-video-daily.sh --file-only --out-dir <dir> [--model <id>]
+#   --file-only: 요청 때마다 한 편을 파일로만 받는다. .env·SLACK_*·공휴일 확인·Slack 호출이 없다. 후보 검색·주인공 판정·길이 확인·제목은
+#     매일 실행과 같고, 고른 영상을 <dir> 에 복사한 뒤 stdout 마지막에 게시했을 메시지와 "file: <절대 경로>" 를 출력한다.
+#     posted.txt(채널에 올린 것)와 file-only-posted.txt(이 모드로 받은 것)를 둘 다 빼고 고르며, 복사에 성공하면 file-only-posted.txt 에만 쌓는다.
+#     매일 실행은 posted.txt 만 본다. 후보가 없으면 매일 실행과 같은 ERROR 줄과 exit 3.
+#   --model <id>: 주인공 판정·제목용 claude 호출의 모델 (기본 haiku — cron 은 이 값으로 돈다).
+# Git Bash(Windows)에서도 돈다: claude 는 CLAUDE_BIN 이 없으면 CLAUDE_BIN.exe 를 쓰고, 네이티브 jq.exe·python.exe 의 CRLF 출력은
+# 아래 OSTYPE 분기에서 \r 을 지운다(jq 매뉴얼 --binary 항목: native jq.exe 는 LF 를 CRLF 로 바꾼다). Linux 에서는 그 분기를 타지 않는다.
 set -euo pipefail
 
 TAGS=(dogsofmastodon dogs puppy)
@@ -45,6 +53,8 @@ MAX_AGE_DAYS=7
 MAX_BYTES=$((100 * 1024 * 1024))
 MIN_SECONDS=10
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
+[[ ! -x "$CLAUDE_BIN" && -x "$CLAUDE_BIN.exe" ]] && CLAUDE_BIN="$CLAUDE_BIN.exe"
+MODEL=haiku
 # 한국 쇼츠 제목 스타일(2026-11-23 조사): "~하는 댕댕이/고양이", 결말·반응 강조, 입말·ㅋㅋ.
 TITLE_PROMPT='너는 고양이·강아지 영상을 Slack 에 올리는 한국인이다. Mastodon 글 본문과 영상 대체텍스트(alt)를 읽고, 한국 유튜브 쇼츠처럼 자연스러운 한국어 제목 한 줄을 쓴다.
 
@@ -97,8 +107,34 @@ EOF
 )
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/$NAME"
 DRY_RUN=0; [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
+FILE_ONLY=0; OUT_DIR=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --file-only) FILE_ONLY=1 ;;
+    --out-dir) OUT_DIR="${args[i + 1]:-}"; i=$((i + 1)) ;;
+    --model) MODEL="${args[i + 1]:-}"; i=$((i + 1)) ;;
+  esac
+done
 
 fail() { echo "ERROR: $1" >&2; exit 3; }
+usage() { echo "usage: $(basename "$0") [--dry-run] | --file-only --out-dir <dir> [--model <id>]" >&2; exit 2; }
+
+[[ -n "$MODEL" && "$MODEL" != -* ]] || usage
+# --out-dir belongs to --file-only; with the daily run it would be ignored while that run posts to Slack.
+[[ -z "$OUT_DIR" ]] || (( FILE_ONLY )) || usage
+if (( FILE_ONLY )); then
+  [[ "$OUT_DIR" != -* ]] || usage
+  [[ -n "$OUT_DIR" ]] || usage
+  mkdir -p "$OUT_DIR" || fail "cannot create --out-dir: $OUT_DIR"
+  OUT_DIR=$(cd "$OUT_DIR" && pwd)
+fi
+
+# Git Bash 의 네이티브 jq.exe·python.exe 는 줄 끝을 CRLF 로 낸다 — \r 이 URL·URI·상태 파일에 섞이지 않게 지운다. pipefail 이라 종료 코드는 유지된다.
+if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+  jq() { command jq "$@" | tr -d '\r'; }
+  python3() { command python3 "$@" | tr -d '\r'; }
+fi
 
 # clip_check <file> <min_seconds> [api_seconds] — 내려받은 MP4/MOV 의 길이를 moov/mvhd 에서 읽어 기준을 본다.
 # 통과하면 잰 길이(초)를 출력하고 exit 0, 아니면 이유를 출력하고 exit 1.
@@ -184,7 +220,7 @@ subject_check() {
   fi
   input=$(echo "$c" | jq -r '"text: \(.body)\nhashtags: \(.tags | map("#" + .) | join(" "))\nalt: \(.alt)"')
   answer=$(printf '%s\n' "$input" \
-    | timeout 90 "$CLAUDE_BIN" -p --model haiku --tools "" --no-session-persistence --strict-mcp-config \
+    | timeout 90 "$CLAUDE_BIN" -p --model "$MODEL" --tools "" --no-session-persistence --strict-mcp-config \
         --output-format json --system-prompt "$SUBJECT_PROMPT" "Is a $SUBJECT the main subject of this video? Answer:" 2>/dev/null \
     | jq -r 'select(.type == "result" and .subtype == "success" and .is_error == false) | .result // empty' 2>/dev/null) || true
   answer="${answer#"${answer%%[![:space:]]*}"}"; answer="${answer%"${answer##*[![:space:]]}"}"
@@ -197,7 +233,7 @@ subject_check() {
 # 평문 출력을 그대로 쓰던 때는 사용량 한도 같은 CLI 오류 문장("You've hit your 5-hour limit …")이 제목으로 올라갔다(2026-12-03·04).
 title_raw() {
   echo "$1" | jq -r '"본문: \(.text | gsub("&#39;"; "'"'"'") | gsub("&quot;"; "\"") | gsub("&amp;"; "&"))\nalt: \(.alt)"' \
-    | timeout 90 "$CLAUDE_BIN" -p --model haiku --tools "" --no-session-persistence --strict-mcp-config \
+    | timeout 90 "$CLAUDE_BIN" -p --model "$MODEL" --tools "" --no-session-persistence --strict-mcp-config \
         --output-format json --system-prompt "$TITLE_PROMPT" "이 채널은 ${ANIMAL} 채널이다. TITLE: 한 줄로 답한다." 2>/dev/null \
     | jq -r 'select(.type == "result" and .subtype == "success" and .is_error == false) | .result // empty' 2>/dev/null || true
 }
@@ -214,18 +250,23 @@ title_parse() {
   printf '%s\n' "$t"
 }
 
-[[ -f "$ENV_FILE" ]] || fail ".env not found: $ENV_FILE"
-set -a
-# shellcheck disable=SC1090
-source "$ENV_FILE"
-set +a
-: "${SLACK_BOT_TOKEN:?SLACK_BOT_TOKEN required in .env}"
-: "${SLACK_CHANNEL:?SLACK_CHANNEL required in .env}"
+# --file-only 는 Slack 에 올리지 않으니 .env 도 공휴일 확인도 쓰지 않는다.
+if (( ! FILE_ONLY )); then
+  [[ -f "$ENV_FILE" ]] || fail ".env not found: $ENV_FILE"
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+  : "${SLACK_BOT_TOKEN:?SLACK_BOT_TOKEN required in .env}"
+  : "${SLACK_CHANNEL:?SLACK_CHANNEL required in .env}"
+fi
 
 TODAY=$(date +%Y-%m-%d)
-HOLIDAY=$(curl -s --max-time 10 "https://hiworks-production.up.railway.app/hiworks/holiday?startDate=$TODAY&endDate=$TODAY" || true)
-if echo "$HOLIDAY" | jq -e 'type == "array" and length > 0' > /dev/null 2>&1; then
-  echo "공휴일 스킵"; exit 0
+if (( ! FILE_ONLY )); then
+  HOLIDAY=$(curl -s --max-time 10 "https://hiworks-production.up.railway.app/hiworks/holiday?startDate=$TODAY&endDate=$TODAY" || true)
+  if echo "$HOLIDAY" | jq -e 'type == "array" and length > 0' > /dev/null 2>&1; then
+    echo "공휴일 스킵"; exit 0
+  fi
 fi
 
 mkdir -p "$STATE_DIR"
@@ -233,6 +274,15 @@ POSTED="$STATE_DIR/posted.txt"
 touch "$POSTED"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+# 후보에서 뺄 글 URI 목록. 매일 실행은 posted.txt 만, --file-only 는 posted.txt + file-only-posted.txt 를 뺀다
+# (요청끼리도, 채널에 이미 올라간 것과도 겹치지 않게). 사이의 echo 는 posted.txt 끝에 줄바꿈이 없을 때 두 줄이 붙지 않게 한다.
+FILE_POSTED="$STATE_DIR/file-only-posted.txt"
+SEEN="$POSTED"
+if (( FILE_ONLY )); then
+  touch "$FILE_POSTED"
+  { cat "$POSTED"; echo; cat "$FILE_POSTED"; } > "$TMP/seen.txt"
+  SEEN="$TMP/seen.txt"
+fi
 
 for tag in "${TAGS[@]}"; do
   max=""
@@ -250,7 +300,7 @@ done
 # text 는 제목용, body·tags 는 주인공 판정용이다. body 는 문장 속 해시태그가 "#violin" 처럼 붙은 채로 남게 태그를 지운다
 # (text 처럼 태그를 공백으로 바꾸면 "# violin" 으로 갈라진다).
 SINCE=$(date -u -d "$MAX_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%S)
-jq -cs --rawfile posted "$POSTED" --arg since "$SINCE" --argjson min "$MIN_SECONDS" '
+jq -cs --rawfile posted "$SEEN" --arg since "$SINCE" --argjson min "$MIN_SECONDS" '
   ($posted | split("\n")) as $seen
   | [ .[]
       | select(.created_at >= $since)
@@ -303,6 +353,13 @@ while read -r c; do
   [[ -n "$caption" ]] && msg="*${caption}*"$'\n'"$msg"
   echo "picked: $fav fav | $link | $(wc -c < "$file") bytes | ${secs}s"
   echo "$msg"
+  if (( FILE_ONLY )); then
+    out="$OUT_DIR/$NAME-$(date +%Y%m%d-%H%M%S).$ext"
+    cp "$file" "$out" || fail "copy to $OUT_DIR failed"
+    echo "$c" | jq -r '.uri' >> "$FILE_POSTED"
+    echo "file: $out"
+    exit 0
+  fi
   if (( DRY_RUN )); then cp "$file" "/tmp/$NAME.$ext"; echo "dry-run: /tmp/$NAME.$ext"; exit 0; fi
 
   UP=$(curl -sS --max-time 10 -H "Authorization: Bearer $SLACK_BOT_TOKEN" --get \

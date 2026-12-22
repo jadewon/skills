@@ -25,6 +25,14 @@ allowed-tools: Bash
 
 길이 확인: 내려받은 파일의 MP4 헤더에서 실제 길이를 재서(python3, ffprobe 불필요) 10초 미만, API 길이의 90% 미만, 파일이 중간에서 끊김, 길이를 읽을 수 없음 중 하나면 올리지 않는다. 걸리면 그 후보를 건너뛰고(stderr `skip:` 줄에 이유) 다음으로 좋아요가 많은 후보를 시도하며, 상위 10개가 모두 걸리면 아무것도 올리지 않고 exit 3 으로 끝난다. 내려받기가 실패하거나(`skip: <링크> | download failed`) 받은 파일이 영상이 아니어도(`skip: <링크> | not a video (<mime>)`) 같은 식으로 다음 후보로 넘어간다.
 
+## 파일만 받기 (`--file-only`)
+
+```bash
+"${CLAUDE_SKILL_DIR}/cat-video-daily.sh" --file-only --out-dir <dir> [--model <id>]
+```
+
+요청 때 한 편을 Slack 에 올리지 않고 파일로만 받는다. `.env`·`SLACK_*` 를 읽지 않고, 공휴일 확인과 Slack 호출을 하지 않는다. 후보 검색·주인공 판정·길이 확인·제목은 매일 실행과 같다. 고른 영상을 `<dir>` 에 복사하고, stdout 마지막에 게시했을 메시지 줄과 `file: <절대 경로>` 를 출력한 뒤 exit 0. 후보가 없으면 매일 실행과 같은 `ERROR:` 줄과 exit 3. 중복 방지: `posted.txt`(채널에 올린 것)와 같은 폴더의 `file-only-posted.txt`(이 모드로 받은 것)를 둘 다 빼고 고르며, 복사에 성공한 글만 `file-only-posted.txt` 에 쌓는다. 매일 실행은 `posted.txt` 만 본다. `--model <id>` 는 주인공 판정·제목용 `claude -p` 의 모델이다(기본 `haiku`, cron 은 기본값으로 돈다). Git Bash(Windows)에서도 돈다: `CLAUDE_BIN` 이 없으면 `CLAUDE_BIN.exe` 를 쓰고, 네이티브 `jq.exe`·`python.exe` 출력의 CRLF 는 지운다.
+
 ## 셋업
 
 - Slack 설정은 `~/.config/cat-daily/.env` (cat-photo-daily 와 공유, `SLACK_BOT_TOKEN` / `SLACK_CHANNEL`). 봇 토큰에 `files:write` 필요. `claude` 경로는 `CLAUDE_BIN` (기본 `~/.local/bin/claude`).

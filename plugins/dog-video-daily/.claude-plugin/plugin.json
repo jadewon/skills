@@ -1,5 +1,5 @@
 {
   "name": "dog-video-daily",
   "description": "Daily most-liked dog video from Mastodon hashtags (10 s or longer, a dog as the main subject — judged by Haiku), with a Korean title by Haiku, uploaded to Slack (runs as a plain cron script)",
-  "version": "1.1.3"
+  "version": "1.2.0"
 }
